@@ -45,3 +45,19 @@ internal class ZxingBarcodeDecoder(options: BarcodeReader.Options) : BarcodeDeco
         ),
     )
 }
+
+/** Shared by camera frames and analyzeImage so both accept either QR polarity. */
+internal fun buildBarcodeScannerOptions(formats: List<Int>?): BarcodeReader.Options =
+    BarcodeReader.Options(
+        formats = formats
+            ?.mapNotNull { BarcodeFormats.fromRawValue(it).zxingFormat }
+            ?.toSet()
+            ?: emptySet(),
+        tryHarder = true,
+        tryRotate = true,
+        // This adds an inverted decode attempt; it does not alter the preview or
+        // returned image. Keep normal and white-on-black QR codes readable even
+        // when callers leave the legacy invertImage flag at its default false.
+        tryInvert = true,
+        tryDownscale = true,
+    )

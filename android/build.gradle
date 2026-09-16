@@ -47,6 +47,7 @@ android {
 
     defaultConfig {
         minSdk = 23
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         consumerProguardFiles 'proguard-rules.pro'
     }
 
@@ -55,6 +56,9 @@ android {
         implementation 'androidx.camera:camera-lifecycle:1.5.3'
         implementation 'androidx.camera:camera-camera2:1.5.3'
         implementation 'androidx.exifinterface:exifinterface:1.4.1'
+
+        androidTestImplementation 'androidx.test:runner:1.6.2'
+        androidTestImplementation 'junit:junit:4.13.2'
 
         testImplementation 'org.jetbrains.kotlin:kotlin-test'
         testImplementation 'org.mockito:mockito-core:5.21.0'

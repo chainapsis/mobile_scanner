@@ -117,11 +117,11 @@ class MobileScannerController extends ValueNotifier<MobileScannerState> {
   /// Defaults to false, and is only supported on iOS, MacOS and Android.
   final bool returnImage;
 
-  /// Invert image colors for analyzer to support white-on-black barcodes, which
-  /// are not supported by MLKit. Usage of this parameter can incur a
-  /// performance cost, as frames need to be altered during processing.
+  /// Legacy Android inversion option, retained for API compatibility.
   ///
-  /// Defaults to false and is only supported on Android.
+  /// This fork's Android ZXing-C++ decoder always tries both normal and inverted
+  /// barcodes, regardless of this value. Preview and returned image colors are
+  /// unchanged. This option has no effect on other platforms.
   final bool invertImage;
 
   /// Whether the flashlight should be turned on when the camera is started.

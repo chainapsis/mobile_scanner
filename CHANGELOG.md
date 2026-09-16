@@ -15,6 +15,8 @@
 
 **Bug Fixes**
 
+* [Android] Restored white-on-black QR detection for camera scanning and image analysis without requiring `invertImage`.
+
 * [Android] Fixed incorrect texture size on orientation change.
 * [Android] Fixed a bug where the `isPaused` flag was not reset when `start()` was called.
 * [Android] Fixed `imageAnalysis` not being unbound on dispose.

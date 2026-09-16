@@ -11,7 +11,6 @@ import android.util.Log
 import android.util.Size
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ExperimentalLensFacing
-import dev.steenbakker.mobile_scanner.objects.BarcodeFormats
 import dev.steenbakker.mobile_scanner.objects.DetectionSpeed
 import dev.steenbakker.mobile_scanner.objects.MobileScannerErrorCodes
 import io.flutter.plugin.common.BinaryMessenger
@@ -22,7 +21,6 @@ import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.EventChannel
 import io.flutter.view.TextureRegistry
 import java.io.File
-import zxingcpp.BarcodeReader
 
 class MobileScannerHandler(
     private val activity: Activity,
@@ -199,13 +197,12 @@ class MobileScannerHandler(
         } else {
             null
         }
-        val invertImage: Boolean = call.argument<Boolean>("invertImage") ?: false
         val initialZoom: Double? = call.argument<Double?>("initialZoom")
 
         if (autoZoom) {
             Log.w("MobileScanner", "autoZoom is not supported by the ZXing-C++ decoder")
         }
-        val barcodeScannerOptions = buildBarcodeScannerOptions(formats, invertImage)
+        val barcodeScannerOptions = buildBarcodeScannerOptions(formats)
 
         val position = MobileScannerCameraLensSelector.selectCamera(
             cameraManager,
@@ -314,7 +311,7 @@ class MobileScannerHandler(
 
         mobileScanner!!.analyzeImage(
             Uri.fromFile(File(filePath)),
-            buildBarcodeScannerOptions(formats, false),
+            buildBarcodeScannerOptions(formats),
             analyzeImageSuccessCallback,
             analyzeImageErrorCallback)
     }
@@ -388,24 +385,6 @@ class MobileScannerHandler(
         mobileScanner?.scanWindow = call.argument<List<Float>?>("rect")
 
         result.success(null)
-    }
-
-    private fun buildBarcodeScannerOptions(
-        formats: List<Int>?,
-        tryInvert: Boolean,
-    ): BarcodeReader.Options {
-        val zxingFormats = formats
-            ?.mapNotNull { BarcodeFormats.fromRawValue(it).zxingFormat }
-            ?.toSet()
-            ?: emptySet()
-
-        return BarcodeReader.Options(
-            formats = zxingFormats,
-            tryHarder = true,
-            tryRotate = true,
-            tryInvert = tryInvert,
-            tryDownscale = true,
-        )
     }
 
     private fun setFocus(call: MethodCall, result: MethodChannel.Result) {

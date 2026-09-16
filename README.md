@@ -54,6 +54,8 @@ Then run:
 ### Android
 This fork uses the Apache-2.0-licensed [ZXing-C++ Android library](https://github.com/zxing-cpp/zxing-cpp/tree/master/wrappers/android). The decoder is bundled with the app and does not require Google Play Services or a model download.
 
+Camera scanning and `analyzeImage` both detect normal and white-on-black barcodes automatically. The legacy `invertImage` option is retained for API compatibility but has no effect on Android in this fork. Preview and returned image colors are unchanged.
+
 The Android decoder returns the raw value, raw bytes, format, corner points, and bounding size. ML Kit-specific structured metadata such as parsed contact, calendar, Wi-Fi, and driver-license fields is not populated. `autoZoom` is also not supported by this decoder.
 
 ### iOS
