@@ -1,5 +1,6 @@
 export 'src/enums/address_type.dart';
 export 'src/enums/barcode_format.dart';
+export 'src/enums/barcode_payload_mode.dart';
 export 'src/enums/barcode_type.dart';
 export 'src/enums/camera_facing.dart';
 export 'src/enums/camera_lens_type.dart';

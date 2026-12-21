@@ -21,7 +21,11 @@ class StartOptions {
     required this.autoZoom,
     required this.initialZoom,
     this.cameraId,
+    this.binary = false,
   });
+
+  /// Request decoded QR bytes without text conversion.
+  final bool binary;
 
   /// The direction for the camera.
   final CameraFacing cameraDirection;
@@ -88,6 +92,7 @@ class StartOptions {
       'lensType': cameraLensType.rawValue,
       if (formats.isNotEmpty)
         'formats': formats.map((f) => f.rawValue).toList(),
+      if (binary) 'binary': true,
       'returnImage': returnImage,
       'speed': detectionSpeed.rawValue,
       'timeout': detectionTimeoutMs,

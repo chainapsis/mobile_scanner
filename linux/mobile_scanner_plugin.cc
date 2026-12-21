@@ -1,5 +1,7 @@
 #include "include/mobile_scanner/mobile_scanner_plugin.h"
 
+#include "../shared/qr_payload.h"
+
 #include <dlfcn.h>
 #include <dirent.h>
 #include <unistd.h>
@@ -31,6 +33,9 @@
                               MobileScannerPlugin))
 
 namespace {
+
+using mobile_scanner::QrPayload;
+using mobile_scanner::ReadQrFromImage;
 
 constexpr char kMethodChannelName[] =
     "dev.steenbakker.mobile_scanner/scanner/method";
@@ -326,6 +331,7 @@ struct MobileScannerPluginState {
   int detection_speed = kDetectionNormal;
   int detection_timeout_ms = 250;
   bool return_image = false;
+  bool binary = false;
   std::string last_detected_value;
   std::chrono::steady_clock::time_point last_detection_time{};
   std::chrono::steady_clock::time_point last_decode_attempt{};
@@ -903,18 +909,6 @@ std::vector<uint8_t> MirrorRgbaHorizontally(const std::vector<uint8_t>& rgba,
   return mirrored;
 }
 
-std::optional<std::string> ReadQrFromImage(
-    const ZXing::ImageView& image,
-    const ZXing::ReaderOptions& options) {
-  const auto barcodes = ZXing::ReadBarcodes(image, options);
-  for (const auto& barcode : barcodes) {
-    if (barcode.isValid()) {
-      return barcode.text();
-    }
-  }
-  return std::nullopt;
-}
-
 void SetStartupError(MobileScannerPluginState* state, const std::string& error) {
   {
     std::lock_guard<std::mutex> lock(state->start_mutex);
@@ -954,7 +948,7 @@ void ScheduleTextureFrame(MobileScannerPluginState* state) {
 
 struct BarcodeEventData {
   FlEventChannel* channel;
-  std::string value;
+  QrPayload value;
   std::vector<uint8_t> image;
   int width;
   int height;
@@ -965,10 +959,17 @@ gboolean SendBarcodeEventOnMain(gpointer user_data) {
       static_cast<BarcodeEventData*>(user_data));
 
   FlValue* barcode = fl_value_new_map();
-  fl_value_set_string_take(
-      barcode, "rawValue", fl_value_new_string(data->value.c_str()));
-  fl_value_set_string_take(
-      barcode, "displayValue", fl_value_new_string(data->value.c_str()));
+  const auto& value = data->value;
+  if (!value.bytes.empty()) {
+    fl_value_set_string_take(barcode, "rawBytes",
+                             fl_value_new_uint8_list(value.bytes.data(),
+                                                    value.bytes.size()));
+  } else {
+    fl_value_set_string_take(
+        barcode, "rawValue", fl_value_new_string(value.text.c_str()));
+    fl_value_set_string_take(
+        barcode, "displayValue", fl_value_new_string(value.text.c_str()));
+  }
   fl_value_set_string_take(
       barcode, "format", fl_value_new_int(kBarcodeFormatQrCode));
   fl_value_set_string_take(
@@ -1001,7 +1002,7 @@ gboolean SendBarcodeEventOnMain(gpointer user_data) {
 }
 
 void SendBarcodeEvent(MobileScannerPluginState* state,
-                      const std::string& value,
+                      const QrPayload& value,
                       const std::vector<uint8_t>& image,
                       int width,
                       int height) {
@@ -1050,7 +1051,7 @@ void SendCamerasEvent(MobileScannerPluginState* state) {
   g_main_context_invoke(state->main_context, SendCamerasEventOnMain, data);
 }
 
-std::optional<std::string> DecodeQr(MobileScannerPluginState* state,
+std::optional<QrPayload> DecodeQr(MobileScannerPluginState* state,
                                     const std::vector<uint8_t>& rgba,
                                     int width,
                                     int height,
@@ -1103,12 +1104,12 @@ std::optional<std::string> DecodeQr(MobileScannerPluginState* state,
   const ZXing::ImageView image(
       rgba.data(), width, height, ZXing::ImageFormat::RGBA);
   if (!has_window) {
-    return ReadQrFromImage(image, options);
+    return ReadQrFromImage(image, options, state->binary);
   }
 
   const ZXing::ImageView crop = image.cropped(left, top, crop_width,
                                               crop_height);
-  if (const auto value = ReadQrFromImage(crop, options)) {
+  if (const auto value = ReadQrFromImage(crop, options, state->binary)) {
     return value;
   }
 
@@ -1118,7 +1119,7 @@ std::optional<std::string> DecodeQr(MobileScannerPluginState* state,
     return std::nullopt;
   }
 
-  return ReadQrFromImage(image, options);
+  return ReadQrFromImage(image, options, state->binary);
 }
 
 void DecodeFrame(MobileScannerPluginState* state,
@@ -1138,13 +1139,13 @@ void DecodeFrame(MobileScannerPluginState* state,
       state->detection_speed == kDetectionUnrestricted;
   const auto value = DecodeQr(state, rgba, width, height,
                               include_full_frame_fallback);
-  if (!value || value->empty()) {
+  if (!value || (value->text.empty() && value->bytes.empty())) {
     return;
   }
 
   bool should_emit = true;
   if (state->detection_speed == kDetectionNoDuplicates &&
-      *value == state->last_detected_value) {
+      value->text == state->last_detected_value) {
     should_emit = false;
   } else if (state->detection_speed == kDetectionNormal &&
              state->last_detection_time !=
@@ -1162,7 +1163,7 @@ void DecodeFrame(MobileScannerPluginState* state,
     return;
   }
 
-  state->last_detected_value = *value;
+  state->last_detected_value = value->text;
   state->last_detection_time = now;
   SendBarcodeEvent(state, *value,
                    state->return_image ? rgba : std::vector<uint8_t>(), width,
@@ -1419,6 +1420,7 @@ FlMethodResponse* Start(MobileScannerPlugin* self, FlValue* arguments) {
   state->detection_speed = GetInt(arguments, "speed", kDetectionNormal);
   state->detection_timeout_ms = GetInt(arguments, "timeout", 250);
   state->return_image = GetBool(arguments, "returnImage", false);
+  state->binary = GetBool(arguments, "binary", false);
   state->last_detected_value.clear();
   state->last_detection_time = std::chrono::steady_clock::time_point{};
   state->last_decode_attempt = std::chrono::steady_clock::time_point{};

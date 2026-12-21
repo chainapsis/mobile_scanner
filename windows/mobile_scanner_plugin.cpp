@@ -483,18 +483,6 @@ bool SelectNativeMediaType(IMFSourceReader* source_reader,
   return false;
 }
 
-std::optional<std::string> ReadQrFromImage(
-    const ZXing::ImageView& image,
-    const ZXing::ReaderOptions& options) {
-  const auto barcodes = ZXing::ReadBarcodes(image, options);
-  for (const auto& barcode : barcodes) {
-    if (barcode.isValid()) {
-      return barcode.text();
-    }
-  }
-  return std::nullopt;
-}
-
 void ReleaseActivateArray(IMFActivate** devices, UINT32 count) {
   if (devices == nullptr) {
     return;
@@ -651,6 +639,7 @@ void MobileScannerPlugin::Start(
   detection_speed_ = GetInt(arguments, "speed", kDetectionNormal);
   detection_timeout_ms_ = GetInt(arguments, "timeout", 250);
   return_image_ = GetBool(arguments, "returnImage", false);
+  binary_ = GetBool(arguments, "binary", false);
   last_detected_value_.clear();
   last_detection_time_ = std::chrono::steady_clock::time_point{};
   last_decode_attempt_ = std::chrono::steady_clock::time_point{};
@@ -1200,13 +1189,13 @@ void MobileScannerPlugin::DecodeFrame(const std::vector<uint8_t>& rgba,
       detection_speed_ == kDetectionUnrestricted;
   const auto value =
       DecodeQr(rgba, width, height, include_full_frame_fallback);
-  if (!value || value->empty()) {
+  if (!value || (value->text.empty() && value->bytes.empty())) {
     return;
   }
 
   bool should_emit = true;
   if (detection_speed_ == kDetectionNoDuplicates &&
-      *value == last_detected_value_) {
+      value->text == last_detected_value_) {
     should_emit = false;
   } else if (detection_speed_ == kDetectionNormal &&
              last_detection_time_ != std::chrono::steady_clock::time_point{} &&
@@ -1223,13 +1212,13 @@ void MobileScannerPlugin::DecodeFrame(const std::vector<uint8_t>& rgba,
     return;
   }
 
-  last_detected_value_ = *value;
+  last_detected_value_ = value->text;
   last_detection_time_ = now;
   SendBarcodeEvent(*value, return_image_ ? rgba : std::vector<uint8_t>(), width,
                    height);
 }
 
-std::optional<std::string> MobileScannerPlugin::DecodeQr(
+std::optional<QrPayload> MobileScannerPlugin::DecodeQr(
     const std::vector<uint8_t>& rgba,
     int width,
     int height,
@@ -1276,12 +1265,12 @@ std::optional<std::string> MobileScannerPlugin::DecodeQr(
   const ZXing::ImageView image(rgba.data(), width, height,
                                ZXing::ImageFormat::RGBA);
   if (!has_window) {
-    return ReadQrFromImage(image, options);
+    return ReadQrFromImage(image, options, binary_);
   }
 
   const ZXing::ImageView crop = image.cropped(left, top, crop_width,
                                               crop_height);
-  if (const auto value = ReadQrFromImage(crop, options)) {
+  if (const auto value = ReadQrFromImage(crop, options, binary_)) {
     return value;
   }
 
@@ -1291,7 +1280,7 @@ std::optional<std::string> MobileScannerPlugin::DecodeQr(
     return std::nullopt;
   }
 
-  return ReadQrFromImage(image, options);
+  return ReadQrFromImage(image, options, binary_);
 }
 
 const FlutterDesktopPixelBuffer* MobileScannerPlugin::CopyPixelBuffer(
@@ -1333,14 +1322,20 @@ void MobileScannerPlugin::SendCamerasEvent() {
   event_sink_->Success(flutter::EncodableValue(event));
 }
 
-void MobileScannerPlugin::SendBarcodeEvent(const std::string& value,
+void MobileScannerPlugin::SendBarcodeEvent(const QrPayload& value,
                                            const std::vector<uint8_t>& image,
                                            int width,
                                            int height) {
   flutter::EncodableMap barcode;
-  barcode[flutter::EncodableValue("rawValue")] = flutter::EncodableValue(value);
-  barcode[flutter::EncodableValue("displayValue")] =
-      flutter::EncodableValue(value);
+  if (!value.bytes.empty()) {
+    barcode[flutter::EncodableValue("rawBytes")] =
+        flutter::EncodableValue(value.bytes);
+  } else {
+    barcode[flutter::EncodableValue("rawValue")] =
+        flutter::EncodableValue(value.text);
+    barcode[flutter::EncodableValue("displayValue")] =
+        flutter::EncodableValue(value.text);
+  }
   barcode[flutter::EncodableValue("format")] =
       flutter::EncodableValue(kBarcodeFormatQrCode);
   barcode[flutter::EncodableValue("type")] =

@@ -52,7 +52,7 @@ class MobileScanner(
     private val mobileScannerCallback: MobileScannerCallback,
     private val mobileScannerErrorCallback: MobileScannerErrorCallback,
     private val deviceOrientationListener: DeviceOrientationListener,
-    private val barcodeScannerFactory: (options: BarcodeReader.Options) -> BarcodeDecoder = ::defaultBarcodeScannerFactory,
+    private val barcodeScannerFactory: (options: BarcodeReader.Options, binary: Boolean) -> BarcodeDecoder = ::defaultBarcodeScannerFactory,
 ) {
 
     init {
@@ -100,8 +100,8 @@ class MobileScanner(
         /**
          * Create a barcode scanner from the given options.
          */
-        internal fun defaultBarcodeScannerFactory(options: BarcodeReader.Options): BarcodeDecoder =
-            ZxingBarcodeDecoder(options)
+        internal fun defaultBarcodeScannerFactory(options: BarcodeReader.Options, binary: Boolean): BarcodeDecoder =
+            ZxingBarcodeDecoder(options, binary)
     }
 
     /**
@@ -134,9 +134,8 @@ class MobileScanner(
             }
 
             val barcodeMap = filteredBarcodes.map { it.data }
-            val scannedBarcodeValues = filteredBarcodes.mapNotNull { it.rawValue }.sorted()
-
             if (detectionSpeed == DetectionSpeed.NO_DUPLICATES) {
+                val scannedBarcodeValues = filteredBarcodes.mapNotNull { it.rawValue }.sorted()
                 if (scannedBarcodeValues == lastScanned) {
                     return@Analyzer
                 }
@@ -320,6 +319,7 @@ class MobileScanner(
         detectionTimeout: Long,
         cameraResolutionWanted: Size?,
         initialZoom: Double?,
+        binary: Boolean = false,
     ) {
         this.detectionSpeed = detectionSpeed
         this.detectionTimeout = detectionTimeout
@@ -353,7 +353,7 @@ class MobileScanner(
         }
 
         lastScanned = null
-        scanner = barcodeScannerFactory(barcodeScannerOptions)
+        scanner = barcodeScannerFactory(barcodeScannerOptions, binary)
 
         val cameraProviderFuture = ProcessCameraProvider.getInstance(activity)
         val mainExecutor = ContextCompat.getMainExecutor(activity)
@@ -603,7 +603,7 @@ class MobileScanner(
         onSuccess: AnalyzerSuccessCallback,
         onError: AnalyzerErrorCallback) {
         analysisExecutor.execute {
-            val barcodeScanner = barcodeScannerFactory(scannerOptions)
+            val barcodeScanner = barcodeScannerFactory(scannerOptions, false)
             var bitmap: Bitmap? = null
             try {
                 val rotationDegrees = activity.contentResolver.openInputStream(image)?.use {

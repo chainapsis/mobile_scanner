@@ -8,6 +8,8 @@
 #include <flutter/plugin_registrar_windows.h>
 #include <flutter/texture_registrar.h>
 
+#include "../shared/qr_payload.h"
+
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <wrl/client.h>
@@ -77,7 +79,7 @@ class MobileScannerPlugin : public flutter::Plugin {
 
   void ConfigureEventChannels();
   void SendCamerasEvent();
-  void SendBarcodeEvent(const std::string& value,
+  void SendBarcodeEvent(const QrPayload& value,
                         const std::vector<uint8_t>& image,
                         int width,
                         int height);
@@ -96,7 +98,7 @@ class MobileScannerPlugin : public flutter::Plugin {
 
   void StoreFrame(const uint8_t* data, size_t length);
   void DecodeFrame(const std::vector<uint8_t>& rgba, int width, int height);
-  std::optional<std::string> DecodeQr(const std::vector<uint8_t>& rgba,
+  std::optional<QrPayload> DecodeQr(const std::vector<uint8_t>& rgba,
                                       int width,
                                       int height,
                                       bool include_full_frame_fallback);
@@ -144,6 +146,7 @@ class MobileScannerPlugin : public flutter::Plugin {
   int detection_speed_ = 1;
   int detection_timeout_ms_ = 250;
   bool return_image_ = false;
+  bool binary_ = false;
   std::string last_detected_value_;
   std::chrono::steady_clock::time_point last_detection_time_{};
   std::chrono::steady_clock::time_point last_decode_attempt_{};

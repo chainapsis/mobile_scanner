@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,6 +22,23 @@ class BarcodeDecoderInstrumentedTest {
         source.getPixels(pixels, 0, source.width, 0, 0, source.width, source.height)
         for (i in pixels.indices) pixels[i] = pixels[i] xor 0x00ffffff
         return Bitmap.createBitmap(pixels, source.width, source.height, Bitmap.Config.ARGB_8888)
+    }
+
+    @Test
+    fun binaryResultsPreserveAllOctetsWithoutTextFields() {
+        val bitmap = InstrumentationRegistry.getInstrumentation()
+            .context.assets.open("qr-octets.png").use { BitmapFactory.decodeStream(it)!! }
+        val decoder = ZxingBarcodeDecoder(buildBarcodeScannerOptions(listOf(256)), binary = true)
+        try {
+            val result = decoder.read(bitmap).single()
+            val event = result.data
+            assertArrayEquals(ByteArray(256) { it.toByte() }, event["rawBytes"] as ByteArray)
+            assertNull(event["rawValue"])
+            assertNull(event["displayValue"])
+        } finally {
+            decoder.close()
+            bitmap.recycle()
+        }
     }
 
     @Test

@@ -29,7 +29,7 @@ internal class MobileScannerTest {
             { _: List<Map<String, Any?>>, _: ByteArray?, _: Int?, _: Int? -> },
             { _: String  -> },
             DeviceOrientationListener(Mockito.mock(Activity::class.java)),
-            { _: BarcodeReader.Options -> barcodeScannerMock }
+            { _: BarcodeReader.Options, _: Boolean -> barcodeScannerMock }
         )
 
         // Intentional suppression for the mock value in the test,

@@ -9,7 +9,7 @@ import Vision
 /// `CIQRCodeDescriptor.errorCorrectedPayload` and extracts bytes from
 /// Byte-mode (0x04) segments.
 ///
-/// When this parser returns `nil` (e.g. for Numeric or Alphanumeric mode QR
+/// In the default mode, when this parser returns `nil` (e.g. for Numeric or Alphanumeric mode QR
 /// codes), the caller falls back to the ISO-Latin-1 round-trip on
 /// `payloadStringValue`, which correctly recovers ASCII bytes for those modes.
 ///
@@ -56,6 +56,51 @@ enum BarcodePayloadParser {
         return result.isEmpty ? nil : result
     }
 
+    /// The binary scanner accepts complete Byte-mode segments only. ECI
+    /// changes their text interpretation, never the original octets.
+    static func binaryQRPayload(_ payload: Data, version: Int) -> Data? {
+        // Version 40-L has the largest data block (2956 codewords).
+        guard (1...40).contains(version), (1...2956).contains(payload.count) else {
+            return nil
+        }
+        var stream = BitStream(data: payload)
+        var bytes = Data()
+        var needsSegment = false
+        var accepted = false
+        defer {
+            if !accepted { bytes.resetBytes(in: 0..<bytes.count) }
+        }
+
+        while stream.bitsRemaining > 0 {
+            guard let mode = stream.readBits(4) else { return nil }
+            switch mode {
+            case 0: // Terminator followed by alignment zeros and pad codewords.
+                let alignment = stream.bitsRemaining % 8
+                guard alignment == 0 || stream.readBits(alignment) == 0 else { return nil }
+            case 4: // Byte segment
+                guard let count = stream.readBits(version < 10 ? 8 : 16),
+                      count > 0, count <= stream.bitsRemaining / 8 else { return nil }
+                for _ in 0..<count {
+                    guard let byte = stream.readBits(8) else { return nil }
+                    bytes.append(UInt8(byte))
+                }
+                needsSegment = false
+                continue
+            case 7: // Extended Channel Interpretation
+                guard !needsSegment, stream.consumeECI() else { return nil }
+                needsSegment = true
+                continue
+            default:
+                // Never return just the initial bytes of a mixed-mode QR.
+                return nil
+            }
+            break
+        }
+        guard !bytes.isEmpty, !needsSegment else { return nil }
+        accepted = true
+        return bytes
+    }
+
     // MARK: - BitStream
 
     private struct BitStream {
@@ -76,7 +121,7 @@ enum BarcodePayloadParser {
             for _ in 0..<count {
                 let byteIndex = bitOffset / 8
                 let bitIndex = 7 - (bitOffset % 8)
-                if (data[byteIndex] >> bitIndex) & 1 == 1 {
+                if (data[data.startIndex + byteIndex] >> bitIndex) & 1 == 1 {
                     value = (value << 1) | 1
                 } else {
                     value = value << 1
@@ -84,6 +129,23 @@ enum BarcodePayloadParser {
                 bitOffset += 1
             }
             return value
+        }
+
+        /// QR ECI assignments use 0+7, 10+14 or 110+21 bits.
+        mutating func consumeECI() -> Bool {
+            guard let first = readBits(8) else { return false }
+            switch first {
+            case 0x00...0x7f:
+                return true
+            case 0x80...0xbf:
+                guard let rest = readBits(8) else { return false }
+                return ((first & 0x3f) << 8 | rest) >= 128
+            case 0xc0...0xdf:
+                guard let rest = readBits(16) else { return false }
+                return (16384...999999).contains((first & 0x1f) << 16 | rest)
+            default:
+                return false
+            }
         }
 
         mutating func readBytes(_ count: Int) -> Data? {

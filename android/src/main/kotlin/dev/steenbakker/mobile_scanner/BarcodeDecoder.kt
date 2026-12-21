@@ -20,7 +20,10 @@ interface BarcodeDecoder {
     fun close() = Unit
 }
 
-internal class ZxingBarcodeDecoder(options: BarcodeReader.Options) : BarcodeDecoder {
+internal class ZxingBarcodeDecoder(
+    options: BarcodeReader.Options,
+    private val binary: Boolean = false,
+) : BarcodeDecoder {
     private val reader = BarcodeReader(options)
 
     override fun read(image: ImageProxy): List<DecodedBarcode> =
@@ -36,7 +39,7 @@ internal class ZxingBarcodeDecoder(options: BarcodeReader.Options) : BarcodeDeco
     private fun BarcodeReader.Result.toDecodedBarcode() = DecodedBarcode(
         format = BarcodeFormats.rawValueFor(format),
         rawBytes = bytes,
-        rawValue = text,
+        rawValue = if (binary) null else text,
         cornerPoints = listOf(
             position.topLeft,
             position.topRight,

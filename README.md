@@ -22,7 +22,7 @@ See the [examples](example/README.md) for runnable examples of various usages, s
 
 | Android | iOS | macOS | Web | Linux | Windows |
 |---------|-----|-------|-----|-------|---------|
-| ✔       | ✔   | ✔     | ✔   | :x:   | :x:     |
+| ✔       | ✔   | ✔     | ✔   | QR    | QR      |
 
 ### Features Supported
 
@@ -35,6 +35,29 @@ See the example app for detailed implementation information.
 | scanWindow   | :heavy_check_mark: | :heavy_check_mark: | :heavy_check_mark: | :x: |
 | autoZoom     | :x:                | :x:                | :x:                | :x: |
 | lensType     | :heavy_check_mark: | :heavy_check_mark: | :x:                | :x: |
+
+### Native binary QR scanning
+
+Use this mode for QR codes encoded in Byte mode on Android, iOS, macOS,
+Windows and Linux. The default scanner keeps its text behavior.
+
+```dart
+final controller = MobileScannerController(
+  payloadMode: BarcodePayloadMode.binary,
+  detectionSpeed: DetectionSpeed.noDuplicates,
+  detectionTimeoutMs: 50,
+);
+```
+
+Read `DecodedBarcodeBytes.bytes` from each barcode's `rawDecodedBytes`.
+Live binary scans select QR codes and omit text fields. The Apple parser
+rejects unsupported or partial segments and does not fall back to Vision
+text. Use Byte-mode segments for consistent results across platforms.
+
+In binary mode `noDuplicates` compares consecutive lists of decoded byte
+sequences after the camera timeout. A restart clears the previous scan.
+The timeout defaults to 250 ms. This mode applies to live native cameras.
+Web scanning and the separate `analyzeImage` API do not provide this mode.
 
 ## Installation
 

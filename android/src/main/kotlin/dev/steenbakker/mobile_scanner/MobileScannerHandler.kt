@@ -276,7 +276,8 @@ class MobileScannerHandler(
             },
             timeout.toLong(),
             cameraResolution,
-            initialZoom
+            initialZoom,
+            binary = call.argument<Boolean>("binary") == true,
         )
     }
 

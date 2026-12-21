@@ -9,6 +9,7 @@ import 'package:flutter/widgets.dart';
 // ignore: unnecessary_import needed for older Flutter sdk's
 import 'package:meta/meta.dart';
 import 'package:mobile_scanner/src/enums/barcode_format.dart';
+import 'package:mobile_scanner/src/enums/barcode_payload_mode.dart';
 import 'package:mobile_scanner/src/enums/camera_facing.dart';
 import 'package:mobile_scanner/src/enums/camera_lens_type.dart';
 import 'package:mobile_scanner/src/enums/detection_speed.dart';
@@ -17,6 +18,8 @@ import 'package:mobile_scanner/src/enums/torch_state.dart';
 import 'package:mobile_scanner/src/method_channel/mobile_scanner_method_channel.dart';
 import 'package:mobile_scanner/src/mobile_scanner_exception.dart';
 import 'package:mobile_scanner/src/mobile_scanner_platform_interface.dart';
+import 'package:mobile_scanner/src/objects/barcode.dart';
+import 'package:mobile_scanner/src/objects/barcode_bytes.dart';
 import 'package:mobile_scanner/src/objects/barcode_capture.dart';
 import 'package:mobile_scanner/src/objects/mobile_scanner_camera_info.dart';
 import 'package:mobile_scanner/src/objects/mobile_scanner_state.dart';
@@ -32,6 +35,7 @@ class MobileScannerController extends ValueNotifier<MobileScannerState> {
     this.cameraId,
     this.lensType = CameraLensType.any,
     this.detectionSpeed = DetectionSpeed.normal,
+    this.payloadMode = BarcodePayloadMode.standard,
     int detectionTimeoutMs = 250,
     this.facing = CameraFacing.back,
     this.formats = const <BarcodeFormat>[],
@@ -41,7 +45,11 @@ class MobileScannerController extends ValueNotifier<MobileScannerState> {
     this.autoZoom = false,
     this.initialZoom,
   }) : detectionTimeoutMs =
-           detectionSpeed == DetectionSpeed.normal ? detectionTimeoutMs : 0,
+           detectionSpeed == DetectionSpeed.normal ||
+                   (payloadMode == BarcodePayloadMode.binary &&
+                       detectionSpeed == DetectionSpeed.noDuplicates)
+               ? detectionTimeoutMs
+               : 0,
        assert(
          detectionTimeoutMs >= 0,
          'The detection timeout must be greater than or equal to 0.',
@@ -75,6 +83,10 @@ class MobileScannerController extends ValueNotifier<MobileScannerState> {
   /// Automatically start the scanner on initialization.
   final bool autoStart;
 
+  /// Live camera payload format. Binary mode is limited to native QR scans.
+  /// Image-file analysis uses the independent platform API.
+  final BarcodePayloadMode payloadMode;
+
   /// The detection speed for the scanner.
   ///
   /// Defaults to [DetectionSpeed.normal].
@@ -82,8 +94,8 @@ class MobileScannerController extends ValueNotifier<MobileScannerState> {
 
   /// The detection timeout, in milliseconds, for the scanner.
   ///
-  /// This timeout is ignored if the [detectionSpeed]
-  /// is not set to [DetectionSpeed.normal].
+  /// Applies to normal scans and binary duplicate suppression.
+  /// Binary duplicate suppression compares content after native throttling.
   ///
   /// By default this is set to `250` milliseconds,
   /// which prevents memory issues on older devices.
@@ -119,7 +131,7 @@ class MobileScannerController extends ValueNotifier<MobileScannerState> {
 
   /// Legacy Android inversion option, retained for API compatibility.
   ///
-  /// This fork's Android ZXing-C++ decoder always tries both normal and inverted
+  /// The Android ZXing-C++ decoder always tries both normal and inverted
   /// barcodes, regardless of this value. Preview and returned image colors are
   /// unchanged. This option has no effect on other platforms.
   final bool invertImage;
@@ -166,7 +178,54 @@ class MobileScannerController extends ValueNotifier<MobileScannerState> {
   // called its `initState()` lifecycle method.
   final Completer<void> _isAttachedCompleter = Completer<void>();
 
+  // Retain private copies only for consecutive binary duplicate detection.
+  // A listener may erase its received bytes immediately after processing.
+  final _previousBytes = <Uint8List>[];
+
+  void _clearPreviousBytes() {
+    for (final bytes in _previousBytes) {
+      bytes.fillRange(0, bytes.length, 0);
+    }
+    _previousBytes.clear();
+  }
+
+  BarcodeCapture? _binaryCapture(BarcodeCapture capture) {
+    final codes = <Barcode>[];
+    final payloads = <Uint8List>[];
+    for (final code in capture.barcodes) {
+      if (code.format != BarcodeFormat.qrCode) continue;
+      final decoded = code.rawDecodedBytes;
+      if (decoded is! DecodedBarcodeBytes || decoded.bytes.isEmpty) continue;
+      payloads.add(decoded.bytes);
+      codes.add(
+        Barcode(
+          format: code.format,
+          rawDecodedBytes: decoded,
+          corners: code.corners,
+          size: code.size,
+        ),
+      );
+    }
+    if (codes.isEmpty) return null;
+    if (detectionSpeed == DetectionSpeed.noDuplicates) {
+      if (payloads.length == _previousBytes.length &&
+          payloads.asMap().entries.every(
+            (entry) => listEquals(entry.value, _previousBytes[entry.key]),
+          )) {
+        return null;
+      }
+      _clearPreviousBytes();
+      _previousBytes.addAll(payloads.map(Uint8List.fromList));
+    }
+    return BarcodeCapture(
+      barcodes: codes,
+      image: capture.image,
+      size: capture.size,
+    );
+  }
+
   void _disposeListeners() {
+    _clearPreviousBytes();
     unawaited(_barcodesSubscription?.cancel());
     unawaited(_torchStateSubscription?.cancel());
     unawaited(_zoomScaleSubscription?.cancel());
@@ -186,7 +245,11 @@ class MobileScannerController extends ValueNotifier<MobileScannerState> {
               return;
             }
 
-            _barcodesController.add(barcode);
+            final capture =
+                payloadMode == BarcodePayloadMode.binary
+                    ? _binaryCapture(barcode)
+                    : barcode;
+            if (capture != null) _barcodesController.add(capture);
           },
           onError: (Object error) {
             if (_barcodesController.isClosed) {
@@ -447,6 +510,10 @@ class MobileScannerController extends ValueNotifier<MobileScannerState> {
       return;
     }
 
+    if (payloadMode == BarcodePayloadMode.binary && kIsWeb) {
+      throw UnsupportedError('Binary QR scanning requires a native camera.');
+    }
+
     if (value.isStarting) {
       throw MobileScannerException(
         errorCode: MobileScannerErrorCode.controllerInitializing,
@@ -460,13 +527,19 @@ class MobileScannerController extends ValueNotifier<MobileScannerState> {
       value = value.copyWith(isStarting: true);
     }
 
+    final binary = payloadMode == BarcodePayloadMode.binary;
     final options = StartOptions(
+      binary: binary,
       cameraDirection: cameraDirection ?? facing,
       cameraLensType: cameraLensType ?? lensType,
       cameraResolution: cameraResolution,
-      detectionSpeed: detectionSpeed,
+      // Text-based platform duplicate filters can merge distinct binary frames.
+      detectionSpeed:
+          binary && detectionSpeed == DetectionSpeed.noDuplicates
+              ? DetectionSpeed.normal
+              : detectionSpeed,
       detectionTimeoutMs: detectionTimeoutMs,
-      formats: formats,
+      formats: binary ? const [BarcodeFormat.qrCode] : formats,
       returnImage: returnImage,
       torchEnabled: torchEnabled,
       invertImage: invertImage,

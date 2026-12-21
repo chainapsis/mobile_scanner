@@ -43,13 +43,14 @@ public class MobileScannerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
 
     /// Whether to return the input image with the barcode event.
     /// This is static to avoid accessing `self` in the `VNDetectBarcodesRequest` callback.
-    private static var returnImage: Bool = false
+    private var returnImage = false
 
     var detectionSpeed: DetectionSpeed = DetectionSpeed.noDuplicates
 
     var timeoutSeconds: Double = 0
 
     var symbologies:[VNBarcodeSymbology] = []
+    private var binary = false
 
     var position = AVCaptureDevice.Position.back
     
@@ -208,7 +209,9 @@ public class MobileScannerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
         if textureId == nil {
             return
         }
-        guard let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
+        guard let session = captureSession,
+              session.outputs.contains(where: { $0 === output }),
+              let imageBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else {
             return
         }
         latestBuffer = imageBuffer
@@ -219,22 +222,29 @@ public class MobileScannerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
         if ((detectionSpeed == DetectionSpeed.normal || detectionSpeed == DetectionSpeed.noDuplicates) && eligibleForScan || detectionSpeed == DetectionSpeed.unrestricted) {
             nextScanTime = currentTime + timeoutSeconds
             imagesCurrentlyBeingProcessed = true
+            // Snapshot the live request on the capture delegate's main queue.
+            // A restarted scanner must never receive a previous mode's results.
+            let binary = self.binary
+            let returnImage = self.returnImage
+            let symbologies = self.symbologies
+            let scanWindow = self.scanWindow
             DispatchQueue.global(qos: .userInitiated).async { [weak self] in
                 guard let self = self else {
                     return
                 }
                 
-                guard let buffer = self.latestBuffer else {
-                    self.imagesCurrentlyBeingProcessed = false
-                    return
+                defer {
+                    DispatchQueue.main.async {
+                        guard self.captureSession === session else { return }
+                        self.imagesCurrentlyBeingProcessed = false
+                    }
                 }
                 
                 var cgImage: CGImage? = nil
                 
-                let status = VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &cgImage)
+                let status = VTCreateCGImageFromCVPixelBuffer(imageBuffer, options: nil, imageOut: &cgImage)
                 
                 guard status == kCVReturnSuccess, let currentImage = cgImage else {
-                    self.imagesCurrentlyBeingProcessed = false
                     return
                 }
                 
@@ -242,10 +252,9 @@ public class MobileScannerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
                 
                 do {
                     let barcodeRequest: VNDetectBarcodesRequest = VNDetectBarcodesRequest(completionHandler: { [weak self] (request, error) in
-                        self?.imagesCurrentlyBeingProcessed = false
-
                         if error != nil {
                             DispatchQueue.main.async {
+                                guard self?.captureSession === session else { return }
                                 self?.sink?(FlutterError(
                                     code: MobileScannerErrorCodes.BARCODE_ERROR,
                                     message: error?.localizedDescription, details: nil))
@@ -257,22 +266,25 @@ public class MobileScannerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
                             return
                         }
 
-                        if results.isEmpty {
-                            return
+                        let barcodes = results.compactMap {
+                            $0.liveMap(
+                                imageWidth: currentImage.width,
+                                imageHeight: currentImage.height,
+                                scanWindow: scanWindow,
+                                binary: binary
+                            )
                         }
+                        guard !barcodes.isEmpty else { return }
 
-                        let barcodes: [VNBarcodeObservation] = results.compactMap({ barcode in
-                            return barcode
-                        })
-                        
                         var bytes: FlutterStandardTypedData? = nil
                         
-                        if MobileScannerPlugin.returnImage,
+                        if returnImage,
                            let imageBytes = currentImage.jpegData(compressionQuality: 0.8) {
                             bytes = FlutterStandardTypedData(bytes: imageBytes)
                         }
 
                         DispatchQueue.main.async {
+                            guard self?.captureSession === session else { return }
 #if os(iOS)
                             // Always report portrait-ized dimensions on iOS,
                             // matching the convention used in start().
@@ -294,32 +306,25 @@ public class MobileScannerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
                             self?.sink?([
                                 "name": "barcode",
                                 "image": imageData,
-                                "data": barcodes.map({
-                                    $0.toMap(
-                                        imageWidth: currentImage.width,
-                                        imageHeight: currentImage.height,
-                                        scanWindow: self?.scanWindow
-                                    )
-                                }),
+                                "data": barcodes,
                             ])
                         }
                     })
 
-                    if self.symbologies.isEmpty == false {
+                    if !symbologies.isEmpty {
                         // Add the symbologies the user wishes to support.
-                        barcodeRequest.symbologies = self.symbologies
+                        barcodeRequest.symbologies = symbologies
                     }
 
                     // Set the region of interest to match scanWindow
-                    if let scanWindow = self.scanWindow {
+                    if let scanWindow = scanWindow {
                         barcodeRequest.regionOfInterest = scanWindow
                     }
 
                     try imageRequestHandler.perform([barcodeRequest])
                 } catch let error {
-                    imagesCurrentlyBeingProcessed = false
-                    
                     DispatchQueue.main.async {
+                        guard self.captureSession === session else { return }
                         self.sink?(FlutterError(
                             code: MobileScannerErrorCodes.BARCODE_ERROR,
                             message: error.localizedDescription, details: nil))
@@ -415,6 +420,8 @@ public class MobileScannerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
 
         textureId = textureId ?? registry.register(self)
         captureSession = AVCaptureSession()
+        imagesCurrentlyBeingProcessed = false
+        nextScanTime = 0
 
         let argReader = MapArgumentReader(call.arguments as? [String: Any])
 
@@ -431,8 +438,9 @@ public class MobileScannerPlugin: NSObject, FlutterPlugin, FlutterStreamHandler,
                 return nil
             }
         }()
-        symbologies = argReader.toSymbology()
-        MobileScannerPlugin.returnImage = argReader.bool(key: "returnImage") ?? false
+        binary = argReader.bool(key: "binary") ?? false
+        symbologies = binary ? [.qr] : argReader.toSymbology()
+        returnImage = argReader.bool(key: "returnImage") ?? false
 
         timeoutSeconds = Double(timeoutMs) / 1000.0
         detectionSpeed = DetectionSpeed(rawValue: speed)!
@@ -1223,11 +1231,24 @@ extension VNBarcodeObservation {
         return sqrt(pow(p1.x - p2.x, 2) + pow(p1.y - p2.y, 2))
     }
     
-    /// Map this `VNBarcodeObservation` to a dictionary.
-    ///
-    /// The `imageWidth` and `imageHeight` indicate the width and height of the input image that contains this observation.
-    public func toMap(imageWidth: Int, imageHeight: Int, scanWindow: CGRect?) -> [String: Any?] {
+    /// Binary live scanning must never consult Vision's text or padded
+    /// payload representations, even if the descriptor cannot be decoded.
+    func liveMap(imageWidth: Int, imageHeight: Int, scanWindow: CGRect?, binary: Bool) -> [String: Any?]? {
+        guard binary else {
+            return toMap(imageWidth: imageWidth, imageHeight: imageHeight, scanWindow: scanWindow)
+        }
+        guard symbology == .qr,
+              let descriptor = barcodeDescriptor as? CIQRCodeDescriptor,
+              let bytes = BarcodePayloadParser.binaryQRPayload(
+                descriptor.errorCorrectedPayload, version: descriptor.symbolVersion
+              ) else { return nil }
 
+        var data = geometry(imageWidth: imageWidth, imageHeight: imageHeight, scanWindow: scanWindow)
+        data["rawBytes"] = FlutterStandardTypedData(bytes: bytes)
+        return data
+    }
+
+    private func geometry(imageWidth: Int, imageHeight: Int, scanWindow: CGRect?) -> [String: Any?] {
         // Calculate adjusted points based on whether scanWindow is set
         let adjustedTopLeft: CGPoint
         let adjustedTopRight: CGPoint
@@ -1267,6 +1288,38 @@ extension VNBarcodeObservation {
         // Calculate the width and height of the barcode based on adjusted coordinates
         let width = distanceBetween(adjustedTopLeft, adjustedTopRight) * CGFloat(imageWidth)
         let height = distanceBetween(adjustedTopLeft, adjustedBottomLeft) * CGFloat(imageHeight)
+        // On macOS, the front camera image is horizontally mirrored relative to
+        // Vision's coordinate labels, so topLeft/topRight (and bottomLeft/bottomRight)
+        // are swapped in screen space. Swap them here so that corners[0]→corners[1]
+        // points left-to-right in screen space, which is required for correct
+        // overlay text angle calculation.
+#if os(macOS)
+        let corners: [[String: CGFloat]] = [
+            ["x": topRightX, "y": topRightY],
+            ["x": topLeftX, "y": topLeftY],
+            ["x": bottomLeftX, "y": bottomLeftY],
+            ["x": bottomRightX, "y": bottomRightY],
+        ]
+#else
+        let corners: [[String: CGFloat]] = [
+            ["x": topLeftX, "y": topLeftY],
+            ["x": topRightX, "y": topRightY],
+            ["x": bottomRightX, "y": bottomRightY],
+            ["x": bottomLeftX, "y": bottomLeftY],
+        ]
+#endif
+        return [
+            "corners": corners,
+            "format": symbology.toInt ?? -1,
+            "size": ["width": width, "height": height],
+        ]
+    }
+
+    /// Map this `VNBarcodeObservation` to a dictionary.
+    ///
+    /// The `imageWidth` and `imageHeight` indicate the width and height of the input image that contains this observation.
+    public func toMap(imageWidth: Int, imageHeight: Int, scanWindow: CGRect?) -> [String: Any?] {
+
         var rawBytes: FlutterStandardTypedData? = nil
         var rawPayloadData: FlutterStandardTypedData? = nil
         var displayValue: String? = payloadStringValue
@@ -1306,41 +1359,14 @@ extension VNBarcodeObservation {
         // Detect barcode type from payload string value using heuristics
         let barcodeType = payloadStringValue?.detectBarcodeType()
 
-        // On macOS, the front camera image is horizontally mirrored relative to
-        // Vision's coordinate labels, so topLeft/topRight (and bottomLeft/bottomRight)
-        // are swapped in screen space. Swap them here so that corners[0]→corners[1]
-        // points left-to-right in screen space, which is required for correct
-        // overlay text angle calculation.
-#if os(macOS)
-        let corners: [[String: CGFloat]] = [
-            ["x": topRightX, "y": topRightY],
-            ["x": topLeftX, "y": topLeftY],
-            ["x": bottomLeftX, "y": bottomLeftY],
-            ["x": bottomRightX, "y": bottomRightY],
-        ]
-#else
-        let corners: [[String: CGFloat]] = [
-            ["x": topLeftX, "y": topLeftY],
-            ["x": topRightX, "y": topRightY],
-            ["x": bottomRightX, "y": bottomRightY],
-            ["x": bottomLeftX, "y": bottomLeftY],
-        ]
-#endif
-        let data = [
-            // Clockwise, starting from the top-left corner.
-            "corners": corners,
-            "format": symbology.toInt ?? -1,
+        let data = geometry(imageWidth: imageWidth, imageHeight: imageHeight, scanWindow: scanWindow)
+        return data.merging([
             "rawBytes": rawBytes,
             "rawPayloadData": rawPayloadData,
             "rawValue": payloadStringValue,
             "displayValue": displayValue,
-            "size": [
-                "width": width,
-                "height": height,
-            ],
             "type": barcodeType,
-        ] as [String : Any?]
-        return data
+        ]) { _, value in value }
     }
 }
 
